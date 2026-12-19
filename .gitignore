@@ -1,0 +1,23 @@
+# Python environment and caches
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ipynb_checkpoints/
+
+# macOS
+.DS_Store
+
+# Large data and model files (live on Kaggle, not in git)
+*.npz
+*.parquet
+*.pt
+checkpoints/
+data_cache/
+
+# Secrets
+.env
+kaggle.json
+
+# Optional tools
+wandb/*.egg-info/
