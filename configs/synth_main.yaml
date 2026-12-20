@@ -1,0 +1,13 @@
+# Main synthetic sweep: mixed task distribution (all SNRs, drift speeds, jumps, fat tails), delay 1.
+# 5 models x 2 seeds, scored on the full 16-cell eval grid at the end.
+task: mixed
+curriculum: 0.2
+L: 1
+T: 512
+steps: 15000
+batch: 64
+lr: 0.0003
+warmup: 500
+log_every: 200
+eval_every: 1000
+final_eval: all

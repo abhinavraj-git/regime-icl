@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import csv
+import fcntl
 import platform
 import subprocess
 import uuid
@@ -40,7 +41,7 @@ CURVE_FIELDS = ["run_id", "model", "curve", "x", "value"]
 
 
 def git_commit() -> tuple[str, bool]:
-    """Short commit hash and whether there are uncommitted changes."""
+    """Short commit hash, and whether code files have uncommitted changes (results/ is ignored)."""
     try:
         h = subprocess.check_output(
             ["git", "rev-parse", "--short", "HEAD"],
@@ -80,13 +81,17 @@ def new_run_id(model: str) -> str:
 
 
 def _append(path: Path, fields: list[str], rows: list[dict]) -> None:
+    """Append rows; a file lock stops parallel jobs (two GPUs) from interleaving writes."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    new = not path.exists()
     with path.open("a", newline="") as f:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        new = f.tell() == 0
         w = csv.DictWriter(f, fieldnames=fields, extrasaction="ignore")
         if new:
             w.writeheader()
         w.writerows(rows)
+        f.flush()
+        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
 
 
 def log_runs(rows: list[dict]) -> None:
