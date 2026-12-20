@@ -49,7 +49,15 @@ def git_commit() -> tuple[str, bool]:
         ).strip()
         dirty = bool(
             subprocess.check_output(
-                ["git", "status", "--porcelain", "--untracked-files=no"],
+                [
+                    "git",
+                    "status",
+                    "--porcelain",
+                    "--untracked-files=no",
+                    "--",
+                    ".",
+                    ":(exclude)results",
+                ],
                 text=True,
                 stderr=subprocess.DEVNULL,
             ).strip()
