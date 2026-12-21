@@ -1,0 +1,224 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>regime-icl: in-context learning under drift</title>
+<meta name="description" content="Can a frozen sequence model track a drifting rule in context? GLA, transformer and GRU vs tuned Kalman filters, then Jane Street market data.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,400;8..60,600;8..60,700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+<script src="app.js" defer></script>
+</head>
+<body>
+
+<header class="top">
+<div class="wrap">
+<a class="brand" href="#top">regime-icl</a>
+<nav aria-label="Sections">
+<a href="#setup">Setup</a>
+<a href="#synthetic">Synthetic</a>
+<a href="#real">Jane Street data</a>
+<a href="#mechanism">Mechanism</a>
+<a href="#limits">Limits</a>
+<a href="#runs">All runs</a>
+<a class="gh" href="https://github.com/abhinavraj-git/regime-icl">GitHub ↗</a>
+</nav>
+</div>
+</header>
+
+<main id="top" class="wrap">
+
+<section class="hero">
+<div class="badges">
+<a href="https://github.com/abhinavraj-git/regime-icl/actions/workflows/tests.yml"><img src="https://github.com/abhinavraj-git/regime-icl/actions/workflows/tests.yml/badge.svg" alt="tests status"></a>
+<span class="badge"><span id="n-runs">588</span> logged runs</span>
+<span class="badge">every number → a commit hash</span>
+</div>
+<h1>Can a frozen sequence model track a drifting rule in context?</h1>
+<p class="lede">In markets, the link between features and returns keeps shifting, the signal is buried in noise, and you learn the outcome late. This project builds a clean version of that problem, where the optimal answer (a Kalman filter) is known, and asks how much of it a sequence model can learn to do inside its forward pass, with no retraining. Then it checks whether that transfers to Jane Street market data.</p>
+<p class="note">A research study, not a trading strategy.</p>
+<p class="byline">Abhinav Raj · December 2026 · <a href="report.pdf">Report (PDF)</a> · <a href="https://github.com/abhinavraj-git/regime-icl">Code</a> · <a href="https://github.com/abhinavraj-git/regime-icl/blob/main/results/runs.csv">runs.csv</a></p>
+</section>
+
+<section class="tiles" aria-label="Key findings">
+<p class="label">The answer in four numbers</p>
+<div class="grid">
+<div class="tile"><div class="big">0.97–0.99×</div><p>Clear signal: the best model gets 97–99% of the best tuned filter's R², in all four kinds of drift.</p></div>
+<div class="tile"><div class="big">At most a tie</div><p>No model beats the best classical method in any of 16 cells. An early "1.3× better than Kalman" was the wrong comparison.</p></div>
+<div class="tile"><div class="big">0.34% vs 0.49%</div><p>Real data: the best in-context model trails a plain LightGBM on 148 held-out Jane Street days (weighted R²).</p></div>
+<div class="tile"><div class="big">19–24 rows</div><p>Why: the gated model trained on real data remembers under a fifth of a trading day, though the real relation barely drifts.</p></div>
+</div>
+</section>
+
+<section id="setup" class="block">
+<p class="kicker">01 · Setup</p>
+<h2>The task</h2>
+<div class="cols">
+<div>
+<p style="margin-top:0">Each sequence is 512 steps of y<sub>t</sub> = w<sub>t</sub>·x<sub>t</sub> + noise, with 4 features and a hidden coefficient vector w<sub>t</sub>. At step t the model sees x<sub>t</sub>, but the label y only arrives one step later. It must predict y<sub>t</sub> from the sequence so far. Its weights are frozen at test time, so any adapting happens in context.</p>
+<p><strong>16 test cells</strong> = 4 kinds of drift × 4 noise levels:</p>
+<ul class="list">
+<li><strong>smooth</strong>: w drifts slowly (AR(1), ρ = 0.999) · <strong>jumps</strong>: w is also redrawn at random times</li>
+<li><strong>gauss</strong>: normal noise · <strong>t</strong>: heavy-tailed noise (Student-t, 3 d.o.f.)</li>
+<li><strong>SNR</strong> = signal variance / noise variance: 1, 0.1, 0.03, 0.01</li>
+</ul>
+<p>One model per architecture is trained on a mix of all these settings (SNR 0.003–1) and scored on every cell. Score: R² on 2,000 held-out sequences, reported as a fraction of an opponent's R².</p>
+</div>
+<div class="stack">
+<div class="card soft">
+<p class="label">One input token</p>
+<pre class="token">[ x_t ,  x_(t−1) ,  y_(t−1) ,  label_ready ]
+                  └─ predict y_t</pre>
+</div>
+<div class="card">
+<p class="label">Models · 4 layers, width 128, 2 seeds</p>
+<p>Gated linear attention (GLA) with no gate, a fixed gate, or a data-dependent gate; a transformer with ALiBi; a GRU. ~0.8M parameters (GRU 0.2M), 15k steps each.</p>
+<p class="label">Opponents</p>
+<p>Kalman with the true parameters, tuned Kalman, RLS, rolling ridge, a jump-aware Kalman (IMM) and a Huber-robust Kalman. Each is tuned on separate validation sequences.</p>
+</div>
+</div>
+</div>
+</section>
+
+<section id="synthetic" class="block">
+<p class="kicker">02 · Synthetic results</p>
+<h2>Close to the best filter, never past it</h2>
+<p class="intro">Panel A scores each model against the true-parameter Kalman, panel B against the best classical method in that cell. 1.00 = a tie.</p>
+<div class="callout">
+<p><strong>A correction</strong>Against plain Kalman (panel A), the models scored 1.29–1.41× on jumpy, heavy-tailed streams. That looked like a win, but Kalman is not optimal when w jumps or the noise has fat tails. Once a jump-aware and a robust Kalman were added (panel B), the advantage disappeared.</p>
+</div>
+<img class="fig" src="https://raw.githubusercontent.com/abhinavraj-git/regime-icl/main/figures/synth_heatmap.png" alt="Two heatmaps: model R² as a fraction of Kalman, and as a fraction of the best classical method, for 5 models across 16 cells" loading="lazy">
+<ul class="list gap-top" style="max-width:900px">
+<li>All five architectures land close together. Architecture matters much less than noise level.</li>
+<li>Skill holds well down to SNR 0.03 (0.69–0.99× best) and collapses at 0.01, where some models do worse than predicting zero.</li>
+<li>After a forced jump, models recover about as fast as the jump-aware filter (right figure below).</li>
+</ul>
+<div class="grid2 gap-top">
+<figure><img class="fig" src="https://raw.githubusercontent.com/abhinavraj-git/regime-icl/main/figures/snr_curve.png" alt="Fraction of the best classical method against SNR for each drift family" loading="lazy"><figcaption>Fraction of the best filter vs SNR, per drift family.</figcaption></figure>
+<figure><img class="fig" src="https://raw.githubusercontent.com/abhinavraj-git/regime-icl/main/figures/recovery.png" alt="Excess error after a forced jump at step 256" loading="lazy"><figcaption>Excess error after a forced jump (SNR 0.1). Lower is better.</figcaption></figure>
+</div>
+<div class="split gap-top">
+<div><img class="fig" src="https://raw.githubusercontent.com/abhinavraj-git/regime-icl/main/figures/planted.png" alt="Scatter of synthetic vs planted-signal performance" loading="lazy"></div>
+<div>
+<h3>Bridge test: a planted signal on real features</h3>
+<p style="margin-top:0; color:var(--body)">Before real targets, the same task is run on real Jane Street features (fat tails, correlations, gaps), with a known drifting signal planted in. The best possible answer is still known, so any drop is due to the inputs alone.</p>
+<p style="margin-bottom:0; color:var(--body)">Most skill survives, with a 4–16% drop. Data-gated GLA, as a fraction of Kalman, synthetic → planted: 0.98 → 0.94 (smooth, SNR 1), 0.92 → 0.81 (smooth, SNR 0.1), 1.29 → 1.11 (jumps-t, SNR 0.1).</p>
+</div>
+</div>
+</section>
+
+<section id="real" class="block">
+<p class="kicker">03 · Jane Street data</p>
+<h2>On real data, a static tree model wins</h2>
+<p class="intro" style="margin-bottom:12px">Target responder_6 from the Jane Street Kaggle competition, using 16 features picked by LightGBM. Each symbol's sequence gets the previous day's label for the same time slot. Split by date: train 677–1398, validation 1401–1548, test 1551–1698. All tuning is done on validation, and test is scored once.</p>
+<p class="intro">Metric: the competition's weighted R², with 95% intervals from resampling whole days.</p>
+<div class="scroll real-table">
+<table class="t">
+<thead><tr><th scope="col" style="width:30%">Method</th><th scope="col" style="width:18%">Kind</th><th scope="col" class="num" style="width:18%">Test wR² %</th><th scope="col" class="num" style="width:34%">95% CI · or per seed</th></tr></thead>
+<tbody>
+<tr><th scope="row" class="strong">LightGBM</th><td class="dim">static</td><td class="num strong">0.485</td><td class="num dim">0.32–0.64</td></tr>
+<tr><th scope="row" class="strong">GLA, no gate</th><td class="dim">in-context</td><td class="num">0.336</td><td class="num dim">seeds 0.33 / 0.34</td></tr>
+<tr><th scope="row">Transformer</th><td class="dim">in-context</td><td class="num">0.158</td><td class="num dim">seeds 0.08 / 0.24</td></tr>
+<tr><th scope="row">Ridge</th><td class="dim">static</td><td class="num">0.106</td><td class="num dim">0.02–0.20</td></tr>
+<tr><th scope="row">GRU</th><td class="dim">in-context</td><td class="num">0.093</td><td class="num dim">seeds 0.05 / 0.13</td></tr>
+<tr><th scope="row">Random-walk Kalman</th><td class="dim">online</td><td class="num">0.055</td><td class="num dim">—</td></tr>
+<tr><th scope="row">RLS</th><td class="dim">online</td><td class="num">0.035</td><td class="num dim">—</td></tr>
+<tr><th scope="row">GLA, data gate</th><td class="dim">in-context</td><td class="num neg">−0.177</td><td class="num dim">seeds −0.35 / −0.01</td></tr>
+</tbody>
+</table>
+</div>
+<div class="grid gap-top" style="max-width:1000px">
+<div class="point"><strong>Adaptation doesn't pay here</strong><p>The best in-context model is the one that forgets nothing (no gate). Online filters barely beat zero. The real relation looks close to fixed over this horizon.</p></div>
+<div class="point"><strong>Everything fades out of sample</strong><p>Every method scores lower on test than on validation (LightGBM: 1.28% → 0.49%). The hollow circles in the chart below mark validation scores.</p></div>
+<div class="point"><strong>Seeds disagree</strong><p>The transformer's two seeds differ by 3× and the data-gated GLA's by 0.34 points, so model rankings below LightGBM are uncertain.</p></div>
+</div>
+<img class="fig gap-top" src="https://raw.githubusercontent.com/abhinavraj-git/regime-icl/main/figures/real_test.png" alt="Bar chart of test weighted R² with confidence intervals for every method" loading="lazy">
+</section>
+
+<section id="mechanism" class="block">
+<p class="kicker">04 · Mechanism</p>
+<h2>What the models do inside</h2>
+<p class="intro">A gated model's effective memory per step is 1/(1 − gate), the number of past steps it averages over. For the transformer, we measure how much attention falls on the last 32 tokens. Linear probes test whether the true w can be read out of each layer.</p>
+<div class="grid" style="margin-bottom:32px">
+<div class="point"><strong>No change detector</strong><p>Neither model reacts to a jump: gate memory goes 163 → 166 steps and recent-attention share 0.61 → 0.61. They adapt by continually re-estimating, not by noticing the break.</p></div>
+<div class="point"><strong>Noise sets the window</strong><p>As SNR falls from 1 to 0.01, deeper layers lengthen their memory from 51 to 110 steps. An optimal filter does the same: average longer when the signal is weaker.</p></div>
+<div class="point"><strong>w is partly readable</strong><p>Probe R² for the true coefficients is 0.74 for the GRU, ~0.45 for gated GLA and 0.09–0.16 for the transformer. The transformer predicts well without storing w explicitly.</p></div>
+<div class="point"><strong>Why real data fails</strong><p>The gated model trained on real data keeps only 19–24 rows of memory, under 1/5 of a 121-row day. It forgets too fast for a relation that barely moves.</p></div>
+</div>
+<img class="fig" src="https://raw.githubusercontent.com/abhinavraj-git/regime-icl/main/figures/mechanism_jump.png" alt="Gate memory and attention share around a forced jump" loading="lazy">
+<img class="fig" style="margin-top:24px" src="https://raw.githubusercontent.com/abhinavraj-git/regime-icl/main/figures/mechanism_memory_probes.png" alt="Gate memory vs SNR, and linear probe R² by layer" loading="lazy">
+</section>
+
+<section id="limits" class="block">
+<p class="kicker">05 · Limits and next steps</p>
+<h2>What this doesn't show</h2>
+<div class="cols">
+<ul class="list">
+<li>Two seeds per model. Synthetic results are tight across seeds, but real-data results are not.</li>
+<li>Small models (≤0.8M parameters) and short training. Larger models may get closer to the filter at low SNR.</li>
+<li>The synthetic world is linear with 4 features and a one-step label delay. Real data has 16 features and a one-day delay.</li>
+<li>One target (responder_6) and one test window of 148 days.</li>
+</ul>
+<ul class="list">
+<li><strong>Next:</strong> pre-train on synthetic data with 16 features, then fine-tune on real data.</li>
+<li><strong>Next:</strong> force a minimum gate memory on real data, to test whether too-fast forgetting is the cause.</li>
+<li><strong>Next:</strong> more sequences in the SNR 0.01 cells, where error bars are widest.</li>
+</ul>
+</div>
+</section>
+
+<section id="runs" class="block">
+<p class="kicker">06 · All runs</p>
+<h2>Every logged run</h2>
+<p class="intro">Loaded live from <code>results/runs.csv</code>. Click a column header to sort. Each commit links to the exact code that produced the row; <span class="dim">*</span> marks a run made with uncommitted changes.</p>
+<div class="filters">
+<label>Experiment<select id="f-exp"><option value="">All</option></select></label>
+<label>Cell<select id="f-cell"><option value="">All</option></select></label>
+<label class="grow">Search<input id="f-q" type="search" placeholder="model, run id, commit…"></label>
+</div>
+<div class="runs-box">
+<table class="t" id="runs-table">
+<thead><tr>
+<th scope="col" data-key="model"><button type="button">Model</button></th>
+<th scope="col" data-key="exp"><button type="button">Experiment</button></th>
+<th scope="col" data-key="cell"><button type="button">Cell</button></th>
+<th scope="col" data-key="seed"><button type="button">Seed</button></th>
+<th scope="col" class="num" data-key="r2" data-num="1"><button type="button">R² %</button></th>
+<th scope="col" class="num" data-key="lo" data-num="1"><button type="button">95% CI</button></th>
+<th scope="col" class="num" data-key="fk" data-num="1"><button type="button">× Kalman</button></th>
+<th scope="col" class="num" data-key="time" data-num="1"><button type="button">Time</button></th>
+<th scope="col" data-key="commit"><button type="button">Commit</button></th>
+</tr></thead>
+<tbody id="runs-body"><tr><td colspan="9" class="dim">Loading runs…</td></tr></tbody>
+</table>
+</div>
+<div class="runs-foot">
+<span id="runs-count" aria-live="polite"></span>
+<span><button type="button" class="btn" id="runs-more" hidden>Show all</button></span>
+</div>
+</section>
+
+<section class="block">
+<p class="kicker">07 · Reproduce</p>
+<h2>Run it yourself</h2>
+<p class="intro">Baselines and figures run on a laptop CPU. Training one model takes 7–66 minutes on a Kaggle T4 GPU.</p>
+<pre class="code">git clone https://github.com/abhinavraj-git/regime-icl && cd regime-icl
+pip install -e . && pytest                    <span class="c"># 61 tests</span>
+python -m icl_drift.evaluate baselines        <span class="c"># classical filters, all 16 cells</span>
+python -m icl_drift.train --config configs/synth_main.yaml --model gla-data --seed 0
+python -m icl_drift.analysis.heatmap          <span class="c"># figures/synth_heatmap.png</span></pre>
+</section>
+
+</main>
+
+<footer>
+<div class="wrap">
+<span>Abhinav Raj · B.E. Computer Science (AI)</span>
+<span><a href="https://github.com/abhinavraj-git">github.com/abhinavraj-git</a></span>
+</div>
+</footer>
+
+</body>
+</html>
