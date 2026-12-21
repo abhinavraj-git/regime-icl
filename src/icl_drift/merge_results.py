@@ -1,7 +1,9 @@
 """Merge result CSVs downloaded from Kaggle into the local results/ folder.
 
-For each given file (runs.csv / curves.csv), appends every row whose run_id is
-not already present in results/<same name>. Headers must match exactly.
+For each given file (runs.csv / curves.csv), appends every row whose key is not already
+present in results/<same name>. Key: (run_id, cell) for runs.csv, (run_id, curve, x) for
+curves.csv -- one checkpoint (one run_id) is evaluated on many cells and in several tests.
+Headers must match exactly.
 Safe to run twice: the second run appends nothing.
 
     python -m icl_drift.merge_results ~/Downloads/runs.csv ~/Downloads/curves.csv --dry-run
@@ -16,7 +18,7 @@ from collections import Counter
 from pathlib import Path
 
 RESULTS_DIR = Path(__file__).resolve().parents[2] / "results"
-KEY = "run_id"
+KEYS = {"runs.csv": ("run_id", "cell"), "curves.csv": ("run_id", "curve", "x")}
 
 
 def _read(path: Path) -> tuple[list[str], list[list[str]]]:
@@ -50,18 +52,21 @@ def merge_file(src: Path, dst: Path, dry_run: bool) -> int:
             f"  only in downloaded: {only_src}\n  only in local: {only_dst}\n"
             f"  (or same columns in a different order)"
         )
-    if KEY not in src_header:
-        raise SystemExit(f"{src.name} has no '{KEY}' column")
-
-    k = src_header.index(KEY)
+    cols = KEYS.get(dst.name, ("run_id",))
+    missing = [c for c in cols if c not in src_header]
+    if missing:
+        raise SystemExit(f"{src.name} has no {missing} column")
+    ki = [src_header.index(c) for c in cols]
+    k = src_header.index("run_id")
+    key = lambda r: tuple(r[i] for i in ki)
     for i, r in enumerate(src_rows):
         if len(r) != len(src_header):
             raise SystemExit(
                 f"{src.name} row {i + 2} has {len(r)} fields, expected {len(src_header)}"
             )
 
-    local_ids = {r[k] for r in dst_rows}
-    new_rows = [r for r in src_rows if r[k] not in local_ids]
+    local_keys = {key(r) for r in dst_rows}
+    new_rows = [r for r in src_rows if key(r) not in local_keys]
     new_ids = Counter(r[k] for r in new_rows)
 
     print(
