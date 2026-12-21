@@ -21,3 +21,4 @@ kaggle.json
 
 # Optional tools
 wandb/*.egg-info/
+*.egg-info/
