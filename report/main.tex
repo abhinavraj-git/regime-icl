@@ -51,7 +51,7 @@ All 588 runs are logged with the git commit that produced them.
 % ---------------------------------------------------------------------------------------------------
 \section{Introduction}
 
-A model deployed on market data sees a stream whose rules change. Retraining after every change is slow, so a natural question is whether a model can \emph{adapt inside its forward pass}: read the recent stream, infer the current rule, and predict with it. This is in-context learning (ICL). Transformers are known to learn linear regression in context~\cite{garg2022,akyurek2023,vonoswald2023}, and a transformer can in principle represent a Kalman filter~\cite{goel2024}. Market-like conditions add drift, regime jumps, heavy tails, delayed labels and very low SNR, where it is unclear how much of that ability survives.
+A model deployed on market data sees a stream whose rules change. Retraining after every change is slow, so a natural question is whether a model can \emph{adapt inside its forward pass}: read the recent stream, infer the current rule, and predict with it. This is in-context learning (ICL). Transformers learn linear regression in context~\cite{garg2022,akyurek2023,vonoswald2023}, can represent and empirically match a Kalman filter on linear dynamical systems~\cite{goel2024,du2023,akram2026}, and recent work analyses gated linear attention under AR(1) drift~\cite{qin2026} and transformers under abrupt regime change~\cite{dudley2026}. We take an empirical view of the combination that markets present (drift \emph{and} jumps, heavy tails, delayed labels and very low SNR), measure it against classical filters built for each of these, and test it on real market data.
 
 We study this in a setting where the answer is known. For a linear-Gaussian stream with slowly drifting coefficients the Kalman filter~\cite{kalman1960} is optimal, which gives an absolute yardstick. We ask three questions:
 \begin{enumerate}[leftmargin=1.6em]
@@ -61,7 +61,7 @@ We study this in a setting where the answer is known. For a linear-Gaussian stre
 \end{enumerate}
 The project is a research study, not a trading strategy, and makes no profit claims.
 
-\paragraph{Contributions.}
+\paragraph{Contributions.} This is an empirical study that builds on the work above rather than a new theory.
 (i)~A controlled benchmark of 16 drift $\times$ noise cells with six tuned classical opponents, including jump-aware and robust Kalman filters. (ii)~Evidence that frozen models tie, but never beat, the best opponent, and a documented correction of an earlier over-claim. (iii)~Mechanistic measurements (gate memory, attention mass, linear probes) that explain both the synthetic success and the real-data failure. (iv)~A bridge test with a planted signal on real features, then an evaluation on held-out Jane Street days that is scored once. (v)~Full reproducibility: tests in CI, and every number tied to a commit.
 
 % ---------------------------------------------------------------------------------------------------
@@ -195,7 +195,11 @@ For a gated model the per-step gate $a_t$ defines an effective memory $1/(1-a_t)
 
 % ---------------------------------------------------------------------------------------------------
 \section{Related work}
-Transformers learn linear functions in context~\cite{garg2022}, implementing algorithms close to ridge regression and gradient descent~\cite{akyurek2023,vonoswald2023}, and can represent Kalman filtering~\cite{goel2024}. Gated linear attention~\cite{yang2024gla} adds data-dependent forgetting to linear attention, which is the mechanism we probe. We add the non-stationary, low-SNR, delayed-label regime typical of markets, fair classical opponents for each kind of drift, and a test on real market data.
+\textbf{ICL of linear functions.} Transformers learn linear functions in context~\cite{garg2022}, implementing algorithms close to ridge regression and gradient descent~\cite{akyurek2023,vonoswald2023}.
+
+\textbf{ICL and filtering.} Softmax attention can approximate a Kalman filter~\cite{goel2024}; trained transformers match the Kalman filter on unseen linear systems~\cite{du2023} and act as implicit state estimators in linear and nonlinear dynamical systems~\cite{akram2026}. These works vary the dynamical system between sequences; we vary the regression coefficients \emph{within} a sequence, at much lower SNR and with delayed labels.
+
+\textbf{Non-stationary ICL.} Qin et al.~\cite{qin2026} analyse gated linear attention~\cite{yang2024gla} for regression with AR(1)-drifting targets and show it beats plain linear attention by modulating its memory; our gate-memory measurements (Section~6) are an empirical counterpart, at low SNR and with jumps and heavy tails. Dudley et al.~\cite{dudley2026} study change-point detection in context and apply it to financial volatility around FOMC announcements. We add fair jump-aware and robust classical opponents per cell, and a held-out test on Jane Street data, where we find that learned forgetting hurts.
 
 \section{Limitations and next steps}
 Two seeds per model; synthetic results are tight across seeds but real results are not. Models are small ($\le$0.8M parameters) and briefly trained. The synthetic world is linear with 4 features and a one-step delay, while the real data has 16 features and a one-day delay. We use one target and one 148-day test window. Next steps: pre-train on 16-feature synthetic streams and fine-tune on real data; impose a minimum gate memory on real data to test whether fast forgetting is the cause of failure; and use more sequences in the SNR~0.01 cells, where intervals are widest.
@@ -206,14 +210,18 @@ Frozen sequence models trained only to predict learn to behave like a well-tuned
 \paragraph{Reproducibility.} Code, configs, 61 unit tests (run in CI on every push), figures and \texttt{results/runs.csv}, with all 588 runs and the git commit of each, are at \href{https://github.com/abhinavraj-git/regime-icl}{github.com/abhinavraj-git/regime-icl}.
 
 \begin{thebibliography}{99}\small
+\bibitem{akram2026} U.~Akram, H.~Vikalo. Transformers as implicit state estimators: In-context learning in dynamical systems. \emph{TMLR}, 2026.
 \bibitem{akyurek2023} E.~Aky\"urek, D.~Schuurmans, J.~Andreas, T.~Ma, D.~Zhou. What learning algorithm is in-context learning? Investigations with linear models. \emph{ICLR}, 2023.
 \bibitem{blom1988imm} H.~A.~P.~Blom, Y.~Bar-Shalom. The interacting multiple model algorithm for systems with Markovian switching coefficients. \emph{IEEE Trans.\ Automatic Control}, 33(8), 1988.
+\bibitem{du2023} Z.~Du, H.~Balim, S.~Oymak, N.~Ozay. Can transformers learn optimal filtering for unknown systems? \emph{IEEE Control Systems Letters}, 7, 2023.
+\bibitem{dudley2026} C.~Dudley, Y.~Bi, X.~Liu, S.~Oymak. In-context learning under regime change. \emph{ICML}, 2026.
 \bibitem{garg2022} S.~Garg, D.~Tsipras, P.~Liang, G.~Valiant. What can transformers learn in-context? A case study of simple function classes. \emph{NeurIPS}, 2022.
 \bibitem{goel2024} G.~Goel, P.~Bartlett. Can a transformer represent a Kalman filter? \emph{L4DC}, 2024.
 \bibitem{huber1964} P.~J.~Huber. Robust estimation of a location parameter. \emph{Annals of Mathematical Statistics}, 35(1), 1964.
 \bibitem{janestreet2024} Jane Street. Jane Street Real-Time Market Data Forecasting. Kaggle competition, 2024.
 \bibitem{kalman1960} R.~E.~Kalman. A new approach to linear filtering and prediction problems. \emph{Journal of Basic Engineering}, 82(1), 1960.
 \bibitem{ke2017lightgbm} G.~Ke et al. LightGBM: A highly efficient gradient boosting decision tree. \emph{NeurIPS}, 2017.
+\bibitem{qin2026} Z.~Qin, J.~Jiang, Z.~Zhu. Learning to adapt: In-context learning beyond stationarity. \emph{ICLR}, 2026.
 \bibitem{press2022alibi} O.~Press, N.~A.~Smith, M.~Lewis. Train short, test long: Attention with linear biases enables input length extrapolation. \emph{ICLR}, 2022.
 \bibitem{vonoswald2023} J.~von Oswald et al. Transformers learn in-context by gradient descent. \emph{ICML}, 2023.
 \bibitem{yang2024gla} S.~Yang, B.~Wang, Y.~Shen, R.~Panda, Y.~Kim. Gated linear attention transformers with hardware-efficient training. \emph{ICML}, 2024.
