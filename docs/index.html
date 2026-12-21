@@ -90,7 +90,7 @@
 <p><strong>A correction</strong>Against plain Kalman (panel A), the models scored 1.29–1.41× on jumpy, heavy-tailed streams. That looked like a win, but Kalman is not optimal when w jumps or the noise has fat tails. Once a jump-aware and a robust Kalman were added (panel B), the advantage disappeared.</p>
 </div>
 <img class="fig" src="https://raw.githubusercontent.com/abhinavraj-git/regime-icl/main/figures/synth_heatmap.png" alt="Two heatmaps: model R² as a fraction of Kalman, and as a fraction of the best classical method, for 5 models across 16 cells" loading="lazy">
-<ul class="list gap-top" style="max-width:900px">
+<ul class="list gap-top">
 <li>All five architectures land close together. Architecture matters much less than noise level.</li>
 <li>Skill holds well down to SNR 0.03 (0.69–0.99× best) and collapses at 0.01, where some models do worse than predicting zero.</li>
 <li>After a forced jump, models recover about as fast as the jump-aware filter (right figure below).</li>
@@ -129,7 +129,7 @@
 </tbody>
 </table>
 </div>
-<div class="grid gap-top" style="max-width:1000px">
+<div class="grid gap-top">
 <div class="point"><strong>Adaptation doesn't pay here</strong><p>The best in-context model is the one that forgets nothing (no gate). Online filters barely beat zero. The real relation looks close to fixed over this horizon.</p></div>
 <div class="point"><strong>Everything fades out of sample</strong><p>Every method scores lower on test than on validation (LightGBM: 1.28% → 0.49%). The hollow circles in the chart below mark validation scores.</p></div>
 <div class="point"><strong>Seeds disagree</strong><p>The transformer's two seeds differ by 3× and the data-gated GLA's by 0.34 points, so model rankings below LightGBM are uncertain.</p></div>
@@ -141,14 +141,14 @@
 <p class="kicker">04 · Mechanism</p>
 <h2>What the models do inside</h2>
 <p class="intro">A gated model's effective memory per step is 1/(1 − gate), the number of past steps it averages over. For the transformer, we measure how much attention falls on the last 32 tokens. Linear probes test whether the true w can be read out of each layer.</p>
-<div class="grid" style="margin-bottom:32px">
+<div class="grid" style="margin-bottom:2rem">
 <div class="point"><strong>No change detector</strong><p>Neither model reacts to a jump: gate memory goes 163 → 166 steps and recent-attention share 0.61 → 0.61. They adapt by continually re-estimating, not by noticing the break.</p></div>
 <div class="point"><strong>Noise sets the window</strong><p>As SNR falls from 1 to 0.01, deeper layers lengthen their memory from 51 to 110 steps. An optimal filter does the same: average longer when the signal is weaker.</p></div>
 <div class="point"><strong>w is partly readable</strong><p>Probe R² for the true coefficients is 0.74 for the GRU, ~0.45 for gated GLA and 0.09–0.16 for the transformer. The transformer predicts well without storing w explicitly.</p></div>
 <div class="point"><strong>Why real data fails</strong><p>The gated model trained on real data keeps only 19–24 rows of memory, under 1/5 of a 121-row day. It forgets too fast for a relation that barely moves.</p></div>
 </div>
 <img class="fig" src="https://raw.githubusercontent.com/abhinavraj-git/regime-icl/main/figures/mechanism_jump.png" alt="Gate memory and attention share around a forced jump" loading="lazy">
-<img class="fig" style="margin-top:24px" src="https://raw.githubusercontent.com/abhinavraj-git/regime-icl/main/figures/mechanism_memory_probes.png" alt="Gate memory vs SNR, and linear probe R² by layer" loading="lazy">
+<img class="fig" style="margin-top:1.5rem" src="https://raw.githubusercontent.com/abhinavraj-git/regime-icl/main/figures/mechanism_memory_probes.png" alt="Gate memory vs SNR, and linear probe R² by layer" loading="lazy">
 </section>
 
 <section id="limits" class="block">
