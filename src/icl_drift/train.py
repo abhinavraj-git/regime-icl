@@ -2,12 +2,18 @@
 
 python -m icl_drift.train --config configs/synth_sanity.yaml [--model gla-data] [--steps N] [--seed S]
 python -m icl_drift.train --config configs/synth_sanity.yaml --smoke     # 60-step test, logs nothing
+python -m icl_drift.train --config configs/real_main.yaml --model gla-data # real Jane Street windows
+
+task: real  -> batches are random windows of prepared Jane Street tokens (data: path or glob to
+js_prepared.npz); validation = weighted R² on the val split; the best-val checkpoint is kept (best.pt)
+and scored once on test at the end.
 """
 
 from __future__ import annotations
 
 import argparse
 import csv
+import glob
 import json
 import math
 import shutil
@@ -61,6 +67,8 @@ DEFAULTS = dict(
     final_eval="all",
     device="auto",
     out_root="checkpoints",
+    data=None,  # task: real -> path or glob to js_prepared.npz
+    eval_keep=256,  # task: real -> each eval window scores its last eval_keep rows
 )
 
 
@@ -108,6 +116,44 @@ class Validator:
         return out
 
 
+class RealValidator:
+    """Weighted R² of the model on the val split of the real data (sliding windows)."""
+
+    def __init__(self, cfg, data):
+        self.data, self.keep = data, cfg["eval_keep"]
+
+    def predict(self, model, device, splits):
+        model.eval()
+
+        @torch.no_grad()
+        def fn(tok):
+            return (
+                model(torch.tensor(tok, dtype=torch.float32, device=device))
+                .float()
+                .cpu()
+                .numpy()
+            )
+
+        p = self.data.predict(fn, self.keep, splits)
+        model.train()
+        return p
+
+    def __call__(self, model, device):
+        p = self.predict(model, device, (1,))
+        return {
+            "val_wr2_pct": round(100 * float(self.data.score(p, 1, n_boot=0)["r2"]), 4)
+        }
+
+
+def resolve_data(path):
+    if path and any(ch in path for ch in "*?["):
+        hits = sorted(glob.glob(path, recursive=True))
+        if not hits:
+            raise FileNotFoundError(f"no file matches {path}")
+        return hits[0]
+    return path
+
+
 def loss_fn(cfg, pred, y):
     if cfg["loss"] == "huber":
         return F.huber_loss(pred, y, delta=cfg["huber_delta"])
@@ -123,6 +169,13 @@ def train(cfg, smoke=False):
     torch.manual_seed(cfg["seed"])
     rng = np.random.default_rng(cfg["seed"])
 
+    real = cfg["task"] == "real"
+    data = None
+    if real:
+        from icl_drift.data.real_windows import RealData
+
+        data = RealData(resolve_data(cfg["data"]), cfg["T"])
+        cfg["d"] = (data.d_in - 2) // 2  # checkpoints record the real input size
     model = build_model(
         cfg["model"], 2 * cfg["d"] + 2, cfg["dm"], cfg["nl"], cfg["nh"]
     ).to(device)
@@ -150,7 +203,8 @@ def train(cfg, smoke=False):
         step0, wall0, run_id = ck["step"], ck["wall_time"], ck["run_id"]
         print(f"resumed {run_id} from step {step0}")
 
-    validator = Validator(cfg)
+    validator = RealValidator(cfg, data) if real else Validator(cfg)
+    best_val = -float("inf")
     print(
         f"run {run_id} | {cfg['model']} | {count_params(model):,} params | device {device} | out {out}"
     )
@@ -182,13 +236,24 @@ def train(cfg, smoke=False):
 
     model.train()
     for step in range(step0, total):
-        x, y = draw_batch(cfg, rng, step / total)
-        x = torch.tensor(x, dtype=torch.float32, device=device)
-        y = torch.tensor(y, dtype=torch.float32, device=device)
-        pred = model(make_tokens(x, y, cfg["L"]))
-        loss = loss_fn(
-            cfg, pred[:, start:], y[:, start:]
-        )  # never score the first L+16 steps
+        if real:
+            tok, y, w = data.batch(rng, cfg["batch"])
+            tok = torch.tensor(tok, dtype=torch.float32, device=device)
+            y = torch.tensor(y, dtype=torch.float32, device=device)
+            w = torch.tensor(w, dtype=torch.float32, device=device)
+            pred = model(tok)
+            # competition-weighted MSE; the first L+16 rows of a window have too little context
+            loss = (w[:, start:] * (pred[:, start:] - y[:, start:]) ** 2).sum() / w[
+                :, start:
+            ].sum()
+        else:
+            x, y = draw_batch(cfg, rng, step / total)
+            x = torch.tensor(x, dtype=torch.float32, device=device)
+            y = torch.tensor(y, dtype=torch.float32, device=device)
+            pred = model(make_tokens(x, y, cfg["L"]))
+            loss = loss_fn(
+                cfg, pred[:, start:], y[:, start:]
+            )  # never score the first L+16 steps
         if not torch.isfinite(loss):
             raise RuntimeError(
                 f"loss became {loss.item()} at step {step}; lower lr or check the model"
@@ -204,6 +269,9 @@ def train(cfg, smoke=False):
         if done % cfg["eval_every"] == 0 or done == total:
             val = validator(model, device)
             save(last, done)
+            if real and val["val_wr2_pct"] > best_val:
+                best_val = val["val_wr2_pct"]
+                save(out / "best.pt", done)
         if done % cfg["log_every"] == 0 or val is not None or step == step0:
             el = wall0 + time.time() - t0
             lr = sched.get_last_lr()[0]
@@ -217,15 +285,68 @@ def train(cfg, smoke=False):
                 )
             )
             msg = f"step {done:6d} | loss {loss.item():.4f} | lr {lr:.2e} | {el:6.0f}s"
-            print(msg + (f" | frac_kalman {val}" if val else ""), flush=True)
+            print(msg + (f" | val {val}" if val else ""), flush=True)
 
     final = out / "final.pt"
     save(final, total)
     print(f"saved {final}")
+    if real:
+        return real_final_eval(cfg, model, validator, out, device, run_id, smoke)
     if cfg["final_eval"] and not smoke:
         cells = "all" if cfg["final_eval"] == "all" else list(cfg["final_eval"])
         run_model(final, cells, device=device)
     return final
+
+
+def real_final_eval(cfg, model, validator, out, device, run_id, smoke):
+    """Score the best-val checkpoint once on val and test; log rows; save predictions."""
+    best = out / "best.pt" if (out / "best.pt").exists() else out / "final.pt"
+    ck = torch.load(best, map_location=device, weights_only=False)
+    model.load_state_dict(ck["model"])
+    pred = validator.predict(model, device, (1, 2))
+    data, rows = validator.data, []
+    for code, split in ((1, "val"), (2, "test")):
+        sc = data.score(pred, code, n_boot=200 if smoke else 1000)
+        cov = data.coverage(pred, code)
+        print(
+            f"{cfg['model']:12s} {split:5s} wR2 {100 * sc['r2']:7.3f}% [{100 * sc['r2_lo']:.3f}, "
+            f"{100 * sc['r2_hi']:.3f}] | daily mean {100 * sc['daily_mean']:.3f}% | days>0 "
+            f"{sc['daily_pos']:.2f} | pred/y std {sc['collapse']:.3f} | coverage {cov:.4f}",
+            flush=True,
+        )
+        rows.append(
+            dict(
+                run_id=run_id,
+                device=runlog.device_name(device),
+                config=cfg["config_path"],
+                model=cfg["model"],
+                seed=cfg["seed"],
+                steps=ck["step"],
+                wall_time_s=f"{ck['wall_time']:.0f}",
+                cell=f"real-{split}",
+                L=cfg["L"],
+                n_seq=sc["n"],
+                r2=sc["r2"],
+                r2_lo=sc["r2_lo"],
+                r2_hi=sc["r2_hi"],
+                collapse=sc["collapse"],
+                params=json.dumps(
+                    dict(
+                        best_step=ck["step"],
+                        daily_mean=sc["daily_mean"],
+                        daily_pos=sc["daily_pos"],
+                        coverage=cov,
+                        lr=cfg["lr"],
+                        batch=cfg["batch"],
+                    )
+                ),
+            )
+        )
+    np.savez(out / "real_preds.npz", pred=pred.astype(np.float32))
+    if not smoke:
+        runlog.log_runs(rows)
+        print(f"logged {len(rows)} rows to {runlog.RUNS_CSV}")
+    return best
 
 
 def main():
@@ -237,6 +358,7 @@ def main():
     ap.add_argument("--batch", type=int)
     ap.add_argument("--name")
     ap.add_argument("--device")
+    ap.add_argument("--data", help="task: real -> path or glob to js_prepared.npz")
     ap.add_argument(
         "--smoke", action="store_true", help="60 steps, tiny validation, logs nothing"
     )
@@ -248,6 +370,7 @@ def main():
         batch=a.batch,
         name=a.name,
         device=a.device,
+        data=a.data,
     )
     if a.smoke:
         over.update(

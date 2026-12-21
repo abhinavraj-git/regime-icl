@@ -1,0 +1,14 @@
+# Real Jane Street data: models trained from scratch on random 512-row windows of one symbol.
+# Token = [16 features, same features one day earlier, responder_6 one day earlier, has_label].
+# Early stopping on val weighted R² (best.pt); test scored once at the end.
+task: real
+data: /kaggle/input/**/js_prepared.npz
+L: 1
+T: 512
+steps: 6000
+batch: 64
+lr: 0.0003
+weight_decay: 0.05
+warmup: 300
+log_every: 200
+eval_every: 500
