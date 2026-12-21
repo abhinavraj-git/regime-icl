@@ -1,7 +1,8 @@
 """Heatmap of the main synthetic sweep: model x cell, mean over seeds.
 
 Top panel:    fraction of Kalman (true params)   = R2_model / R2_kalman
-Bottom panel: fraction of best classical per cell = R2_model / max(R2 of kalman, kalman_tuned, rls, ridge)
+Bottom panel: fraction of best classical per cell = R2_model / max(R2 of kalman, kalman_tuned, rls, ridge,
+              kalman_jump, kalman_robust)
 
     python -m icl_drift.analysis.heatmap
 """
@@ -33,12 +34,14 @@ FAM_SHORT = {
 SNRS = ["1", "0.1", "0.03", "0.01"]
 CELLS = [f"{f}@snr{s}" for f in FAMILIES for s in SNRS]
 MODELS = ["transformer", "gla-data", "gla-fixed", "gla-none", "gru"]
-CLASSICAL = ["kalman", "kalman_tuned", "rls", "ridge"]
+CLASSICAL = ["kalman", "kalman_tuned", "rls", "ridge", "kalman_jump", "kalman_robust"]
 SHORT_NAME = {
     "kalman": "KF",
     "kalman_tuned": "KF-tuned",
     "rls": "RLS",
     "ridge": "ridge",
+    "kalman_jump": "KF-jump",
+    "kalman_robust": "KF-rob",
 }
 VMIN_CLIP = -1.0  # colour scale is clipped here; the printed numbers are not
 
@@ -209,7 +212,8 @@ def main() -> None:
         fig,
         axes[1],
         fb,
-        "Fraction of best classical R² per cell (Kalman, tuned Kalman, RLS, ridge)   ·   1.00 = ties the best",
+        "Fraction of best classical R² per cell (Kalman, tuned Kalman, RLS, ridge, "
+        "jump-aware Kalman, robust Kalman)   ·   1.00 = ties the best",
     )
     fig.suptitle(
         f"In-context adaptation under drift · main synthetic sweep · mean of {max(n_seeds)} seeds · "
