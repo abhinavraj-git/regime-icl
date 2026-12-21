@@ -46,6 +46,7 @@ SHORT_NAME = {
 VMIN_CLIP = -1.0  # colour scale is clipped here; the printed numbers are not
 
 INK = "#2b1d14"  # brown-black
+MUTED = "#6b5a4e"  # lighter brown for subtitles and axis notes
 plt.rcParams.update(
     {
         "text.color": INK,
@@ -55,7 +56,7 @@ plt.rcParams.update(
         "ytick.color": INK,
         "figure.facecolor": "white",
         "axes.facecolor": "white",
-        "font.size": 9,
+        "font.size": 11,
     }
 )
 
@@ -120,7 +121,7 @@ def print_table(title: str, mat: np.ndarray) -> None:
         )
 
 
-def panel(fig, ax, mat: np.ndarray, title: str) -> None:
+def panel(fig, ax, mat: np.ndarray, title: str, subtitle: str) -> None:
     finite = mat[np.isfinite(mat)]
     lo = max(VMIN_CLIP, min(0.0, float(finite.min()))) if finite.size else 0.0
     hi = max(1.25, float(finite.max())) if finite.size else 1.25
@@ -133,11 +134,19 @@ def panel(fig, ax, mat: np.ndarray, title: str) -> None:
         interpolation="nearest",
     )
 
+    # thin white gaps between cells, wide gaps between world types
+    ax.set_xticks(np.arange(-0.5, mat.shape[1], 1), minor=True)
+    ax.set_yticks(np.arange(-0.5, mat.shape[0], 1), minor=True)
+    ax.grid(which="minor", color="white", linewidth=1.5)
+    ax.tick_params(which="minor", length=0)
+    for k in range(1, len(FAMILIES)):
+        ax.axvline(k * len(SNRS) - 0.5, color="white", lw=8)
+
     for i in range(mat.shape[0]):
         for j in range(mat.shape[1]):
             v = mat[i, j]
             if not np.isfinite(v):
-                ax.text(j, i, "–", ha="center", va="center", color=INK, fontsize=8.5)
+                ax.text(j, i, "–", ha="center", va="center", color=INK, fontsize=11)
                 continue
             t = norm(np.clip(v, lo, hi))
             ax.text(
@@ -146,37 +155,52 @@ def panel(fig, ax, mat: np.ndarray, title: str) -> None:
                 f"{v:.2f}",
                 ha="center",
                 va="center",
-                fontsize=8.5,
-                color="white" if (t < 0.2 or t > 0.8) else INK,
+                fontsize=11,
+                color="white" if (t < 0.22 or t > 0.78) else INK,
             )
 
-    ax.set_yticks(range(len(MODELS)), MODELS, fontsize=9.5)
-    ax.set_xticks(
-        range(len(CELLS)), [f"SNR {c.split('@snr')[1]}" for c in CELLS], fontsize=8
-    )
-    ax.tick_params(length=0)
-    for k in range(1, len(FAMILIES)):
-        ax.axvline(k * len(SNRS) - 0.5, color="white", lw=4)
+    ax.set_yticks(range(len(MODELS)), MODELS, fontsize=11.5)
+    ax.set_xticks(range(len(CELLS)), [c.split("@snr")[1] for c in CELLS], fontsize=10.5)
+    ax.tick_params(length=0, pad=6)
+    ax.set_xlabel("signal-to-noise ratio (SNR)", fontsize=10.5, color=MUTED, labelpad=8)
     for s in ax.spines.values():
         s.set_visible(False)
 
-    # family names on their own top axis, so they never collide with the title
+    # world-type names on their own top axis, so they never collide with the title
     top = ax.secondary_xaxis("top")
     centers = [k * len(SNRS) + (len(SNRS) - 1) / 2 for k in range(len(FAMILIES))]
-    top.set_xticks(centers, FAMILIES, fontsize=9.5, fontweight="bold")
-    top.tick_params(length=0, pad=4)
+    top.set_xticks(centers, FAMILIES, fontsize=12, fontweight="bold")
+    top.tick_params(length=0, pad=8)
     top.spines["top"].set_visible(False)
 
-    ax.set_title(title, loc="left", pad=26, fontsize=10.5)
+    # bold title, then a muted subtitle, then the world-type names: fixed offsets in points,
+    # so the three lines never overlap whatever the figure size
+    ax.set_title(title, loc="left", fontsize=13.5, fontweight="bold", pad=58)
+    ax.annotate(
+        subtitle,
+        xy=(0, 1),
+        xycoords="axes fraction",
+        xytext=(0, 36),
+        textcoords="offset points",
+        ha="left",
+        va="bottom",
+        fontsize=10.5,
+        color=MUTED,
+    )
+
+    # end ticks rounded inwards so they stay inside the colour bar
+    ticks = sorted({np.ceil(lo * 100) / 100, 0.0, 0.5, 1.0, np.floor(hi * 100) / 100})
     cb = fig.colorbar(
         im,
         ax=ax,
-        fraction=0.022,
-        pad=0.01,
+        fraction=0.02,
+        pad=0.015,
+        ticks=ticks,
         extend="min" if finite.size and finite.min() < lo else "neither",
     )
     cb.outline.set_visible(False)
-    cb.ax.tick_params(labelsize=8)
+    cb.ax.tick_params(labelsize=10, length=0)
+    cb.ax.set_yticklabels([f"{t:g}" for t in ticks])
 
 
 def main() -> None:
@@ -200,28 +224,36 @@ def main() -> None:
     print(f"{'':<12}" + "".join(f"{lookup.get(c, '-'):>9}" for c in CELLS))
     print(f"\nseeds per (model, cell): {n_seeds}")
 
-    fig, axes = plt.subplots(2, 1, figsize=(15, 8.2), constrained_layout=True)
-    fig.get_layout_engine().set(h_pad=0.25)
+    fig, axes = plt.subplots(2, 1, figsize=(18, 12.5), constrained_layout=True)
+    fig.get_layout_engine().set(h_pad=0.45, w_pad=0.2)
     panel(
         fig,
         axes[0],
         fk,
-        "Fraction of Kalman R² (true parameters)   ·   1.00 = ties Kalman",
+        "A.  Fraction of Kalman R²  (Kalman given the true parameters)",
+        "1.00 = ties Kalman.   Above 1 is possible where Kalman is not optimal (jumps, fat tails).",
     )
     panel(
         fig,
         axes[1],
         fb,
-        "Fraction of best classical R² per cell (Kalman, tuned Kalman, RLS, ridge, "
-        "jump-aware Kalman, robust Kalman)   ·   1.00 = ties the best",
+        "B.  Fraction of the best classical method in each cell",
+        "Best of: Kalman, tuned Kalman, RLS, rolling ridge, jump-aware Kalman, robust Kalman.   1.00 = ties the best.",
     )
     fig.suptitle(
-        f"In-context adaptation under drift · main synthetic sweep · mean of {max(n_seeds)} seeds · "
-        f"delay L = 1 · colour clipped at {VMIN_CLIP:g}",
+        "In-context adaptation under drift: frozen sequence models vs classical filters",
         x=0.01,
         ha="left",
-        fontsize=12,
+        fontsize=16,
         fontweight="bold",
+    )
+    fig.supxlabel(
+        f"Main synthetic sweep · mean of {max(n_seeds)} training seeds · label delay L = 1 · "
+        f"2,000 eval sequences per cell · colour clipped at {VMIN_CLIP:g} (numbers are not)",
+        x=0.01,
+        ha="left",
+        fontsize=10.5,
+        color=MUTED,
     )
 
     out = args.out.with_suffix("")
