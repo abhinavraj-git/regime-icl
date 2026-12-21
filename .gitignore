@@ -20,5 +20,5 @@ data_cache/
 kaggle.json
 
 # Optional tools
-wandb/*.egg-info/
+wandb/
 *.egg-info/

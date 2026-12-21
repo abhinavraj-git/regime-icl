@@ -231,7 +231,7 @@ def plot(res_path=None):
     t0, t1, jump = res["jump_window"]
     ts = np.arange(t0, t1)
 
-    fig, axes = plt.subplots(1, 2, figsize=(14, 4.8), constrained_layout=True)
+    fig, axes = plt.subplots(1, 2, figsize=(15, 4.8), constrained_layout=True)
     if "jump_gla_memory" in res:
         ax = axes[0]
         for l, (k, v) in enumerate(res["jump_gla_memory"].items()):
@@ -253,7 +253,7 @@ def plot(res_path=None):
             )
         ax.set_ylabel(f"attention share on the last {RECENT} tokens")
         ax.set_title(
-            "Transformer: attention on recent tokens around a regime change",
+            "Transformer: attention on the last 32 tokens",
             loc="left",
             fontweight="bold",
         )
@@ -261,10 +261,10 @@ def plot(res_path=None):
         ax.axvline(jump, color=INK, lw=1, ls="--")
         ax.text(jump + 2, ax.get_ylim()[1], "jump", va="top", fontsize=9, color=INK)
         ax.set_xlabel("time step (forced jump at 256, SNR 0.1)", color=MUTED)
-        ax.legend(fontsize=9, loc="lower right")
+        ax.legend(fontsize=9, loc="upper left", bbox_to_anchor=(1.0, 1.0))
     save(fig, "mechanism_jump")
 
-    fig, axes = plt.subplots(1, 2, figsize=(14, 4.8), constrained_layout=True)
+    fig, axes = plt.subplots(1, 2, figsize=(15, 4.8), constrained_layout=True)
     if "snr_memory" in res:
         ax = axes[0]
         snrs = list(res["snr_memory"])
@@ -296,11 +296,11 @@ def plot(res_path=None):
         ax.set_yscale("log")
         ax.set_ylabel("effective memory, steps (median)")
         ax.set_title(
-            "GLA (data gate): memory length vs noise (smooth-gauss)",
+            "GLA (data gate): memory length vs noise",
             loc="left",
             fontweight="bold",
         )
-        ax.legend(fontsize=8.5, loc="upper left")
+        ax.legend(fontsize=8.5, loc="upper left", bbox_to_anchor=(1.0, 1.0))
     if "probes" in res:
         from icl_drift.analysis.figures import COLOR, LABEL, MARK
 
@@ -321,12 +321,12 @@ def plot(res_path=None):
         ax.set_ylabel("probe R² for the true coefficients w")
         ax.set_ylim(0, 1)
         ax.set_title(
-            "Linear probe: do hidden states encode the true weights w?\n(jumps-gauss, SNR 1; "
-            "fit on half the sequences, scored on the other half)",
+            "Linear probe: is the true w readable from each layer?\n"
+            "jumps-gauss, SNR 1 · fit on half the sequences, scored on the rest",
             loc="left",
             fontweight="bold",
         )
-        ax.legend(fontsize=9, loc="lower right")
+        ax.legend(fontsize=9, loc="upper left", bbox_to_anchor=(1.0, 1.0))
     save(fig, "mechanism_memory_probes")
 
 
