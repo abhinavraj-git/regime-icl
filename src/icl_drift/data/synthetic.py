@@ -20,9 +20,19 @@ EVAL_SEED, VAL_SEED, RECOVERY_SEED = 0, 1, 2
 
 
 def sample(
-    B, T=512, d=4, snr=0.1, rho=0.999, p_jump=0.0, t_noise=False, jump_at=None, rng=None
+    B,
+    T=512,
+    d=4,
+    snr=0.1,
+    rho=0.999,
+    p_jump=0.0,
+    t_noise=False,
+    jump_at=None,
+    rng=None,
+    x=None,
 ):
     """Draw B sequences. Task parameters may be scalars or arrays of length B.
+    x: optional (B,T,d) inputs to use instead of N(0,1) draws (planted-signal test on real features).
 
     Returns x (B,T,d), y (B,T), true w (B,T,d), clean target (B,T) = the oracle's prediction.
     """
@@ -32,7 +42,11 @@ def sample(
     )
     t_noise = np.broadcast_to(np.asarray(t_noise, bool), (B,))
 
-    x = rng.standard_normal((B, T, d))
+    if x is None:
+        x = rng.standard_normal((B, T, d))
+    else:
+        x = np.asarray(x, np.float64)
+        assert x.shape == (B, T, d), f"x has shape {x.shape}, expected {(B, T, d)}"
     w = np.empty((B, T, d))
     w[:, 0] = rng.standard_normal((B, d)) / np.sqrt(d)
     s = np.sqrt((1 - rho**2) / d)[:, None]
