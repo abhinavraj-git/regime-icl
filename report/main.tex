@@ -1,0 +1,222 @@
+\documentclass[11pt]{article}
+\usepackage[a4paper,margin=2.1cm]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{microtype}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{xcolor}
+\usepackage{caption}
+\usepackage{subcaption}
+\usepackage{enumitem}
+\usepackage[hidelinks]{hyperref}
+
+% brown-black ink on white
+\definecolor{ink}{HTML}{2B1D14}
+\definecolor{muted}{HTML}{6B5A4E}
+\definecolor{linkblue}{HTML}{1F63B5}
+\color{ink}
+\hypersetup{colorlinks=true,linkcolor=ink,citecolor=linkblue,urlcolor=linkblue}
+\captionsetup{font={small,color=ink},labelfont=bf}
+\setlist{itemsep=1pt,topsep=3pt}
+\graphicspath{{../figures/}}
+
+\newcommand{\R}{R^2}
+\newcommand{\snr}{\mathrm{SNR}}
+
+\title{\vspace{-1.2em}\textbf{In-Context Learning Under Drift:\\How Close Do Frozen Sequence Models Get to the Kalman Filter?}}
+\author{Abhinav Raj\\[2pt]\small B.E.\ Computer Science (AI)\quad\textperiodcentered\quad
+\href{https://github.com/abhinavraj-git/regime-icl}{github.com/abhinavraj-git/regime-icl}\quad\textperiodcentered\quad
+\href{https://abhinavraj-git.github.io/regime-icl/}{project page}}
+\date{\small December 2026}
+
+\begin{document}
+\maketitle
+\vspace{-1em}
+
+\begin{abstract}
+\noindent
+Financial prediction problems combine three difficulties: the relation between features and target drifts or jumps, the signal is tiny compared with the noise, and labels arrive late.
+We build a synthetic version of this problem in which the optimal predictor is known, and ask how much of it a sequence model can learn to do \emph{in context}, with frozen weights.
+Gated linear attention (GLA), a transformer and a GRU are trained once on a mixture of drifting linear-regression streams and evaluated on 16 cells (4 kinds of drift $\times$ 4 signal-to-noise ratios from 1 to 0.01), against six classical filters tuned per cell.
+At SNR~1 the best model reaches 0.97--0.99 of the best classical filter's $\R$ in every drift family, and it never exceeds it (maximum 1.003).
+An apparent 1.3--1.4$\times$ advantage over a plain Kalman filter on jumpy, heavy-tailed streams disappears once jump-aware (IMM) and Huber-robust Kalman filters are included.
+Skill holds to SNR~0.03 and collapses at SNR~0.01.
+Mechanistic probes show the gated model sets its memory by noise level rather than detecting regime changes.
+On the Jane Street Kaggle market data the best in-context model reaches 0.34\% weighted $\R$ on 148 held-out days, against 0.49\% for LightGBM; the real-trained gated model keeps under a fifth of a trading day in memory, although the real relation barely drifts.
+All 588 runs are logged with the git commit that produced them.
+\end{abstract}
+
+% ---------------------------------------------------------------------------------------------------
+\section{Introduction}
+
+A model deployed on market data sees a stream whose rules change. Retraining after every change is slow, so a natural question is whether a model can \emph{adapt inside its forward pass}: read the recent stream, infer the current rule, and predict with it. This is in-context learning (ICL). Transformers are known to learn linear regression in context~\cite{garg2022,akyurek2023,vonoswald2023}, and a transformer can in principle represent a Kalman filter~\cite{goel2024}. Market-like conditions add drift, regime jumps, heavy tails, delayed labels and very low SNR, where it is unclear how much of that ability survives.
+
+We study this in a setting where the answer is known. For a linear-Gaussian stream with slowly drifting coefficients the Kalman filter~\cite{kalman1960} is optimal, which gives an absolute yardstick. We ask three questions:
+\begin{enumerate}[leftmargin=1.6em]
+\item How close do frozen sequence models get to the best classical filter, across drift types and noise levels?
+\item What do they do internally to adapt?
+\item Does the ability transfer to real market data?
+\end{enumerate}
+The project is a research study, not a trading strategy, and makes no profit claims.
+
+\paragraph{Contributions.}
+(i)~A controlled benchmark of 16 drift $\times$ noise cells with six tuned classical opponents, including jump-aware and robust Kalman filters. (ii)~Evidence that frozen models tie, but never beat, the best opponent, and a documented correction of an earlier over-claim. (iii)~Mechanistic measurements (gate memory, attention mass, linear probes) that explain both the synthetic success and the real-data failure. (iv)~A bridge test with a planted signal on real features, then an evaluation on held-out Jane Street days that is scored once. (v)~Full reproducibility: tests in CI, and every number tied to a commit.
+
+% ---------------------------------------------------------------------------------------------------
+\section{Setup}
+
+\paragraph{Data generator.} Each sequence has $T=512$ steps and $d=4$ features $x_t\sim\mathcal N(0,I)$. The coefficients follow an AR(1) drift
+$w_t=\rho\,w_{t-1}+\sqrt{(1-\rho^2)/d}\;\eta_t$ with $\rho=0.999$; in \emph{jump} streams $w_t$ is also redrawn from $\mathcal N(0,I/d)$ with probability $0.005$ per step. The target is $y_t = (w_t^\top x_t + \sigma\varepsilon_t)/c$ with $\sigma^2=1/\snr$ and $c$ chosen so that $\operatorname{Var}(y)\approx1$. Noise $\varepsilon_t$ is Gaussian or Student-$t$ with 3 degrees of freedom (scaled to unit variance). The evaluation grid crosses \{smooth, jumps\} $\times$ \{gauss, $t$\} with $\snr\in\{1,0.1,0.03,0.01\}$: 16 cells, 2{,}000 test sequences each, with separate seeds for test, validation and a recovery set.
+
+\paragraph{Label delay and tokens.} The label $y_t$ is revealed $L=1$ step late. The token at step $t$ is $[x_t,\;x_{t-L},\;y_{t-L},\;\mathbb 1\{t\ge L\}]$, so the model never sees a label before it is due; a causality test checks that changing future inputs never changes past predictions.
+
+\paragraph{Models.} All models share a 4-block pre-norm backbone of width 128 and differ only in the sequence mixer: GLA~\cite{yang2024gla} with no gate, a fixed learned gate, or a data-dependent gate; a causal transformer with ALiBi~\cite{press2022alibi}; and a GRU. GLA and transformer models have about 0.8M parameters, the GRU 0.2M. Each architecture is trained once, with two seeds, for 15k steps of batch 64 (AdamW, learning rate $3\cdot10^{-4}$, warm-up and cosine decay) on a \emph{mixture} of tasks: SNR log-uniform in $[0.003,1]$ (restricted to $[0.1,1]$ for the first 20\% of training), random drift speed, jump rate and noise type. One model is then scored on all 16 cells.
+
+\paragraph{Opponents.} Kalman with the true parameters; Kalman with $\rho$ and SNR tuned on validation sequences; recursive least squares (RLS) and rolling ridge, tuned on a wide grid; a two-mode IMM/GPB1 jump-aware Kalman~\cite{blom1988imm}; and a Kalman filter with a Huber-robust update~\cite{huber1964}. Every opponent is tuned per cell on validation sequences, never on test. An oracle that knows $w_t$ gives the ceiling.
+
+\paragraph{Metric.} $\R$ on the 2{,}000 test sequences (bootstrap 95\% intervals), reported as a fraction of an opponent's $\R$: 1.00 is a tie, and a negative value means worse than predicting zero.
+
+% ---------------------------------------------------------------------------------------------------
+\section{Synthetic results}
+
+
+
+\paragraph{Close to the best filter, never past it.} With a clear signal (SNR~1) the data-gated GLA reaches 0.98, 0.99, 0.97 and 0.99 of the best classical filter in the four families (Table~\ref{tab:synth}, Fig.~\ref{fig:heatmap}B). Across all 80 model--cell pairs the largest ratio is 1.003: the models tie the best opponent and never beat it. The five architectures land within about 0.05 of each other, so architecture matters far less than noise level; the GRU is consistently weakest.
+
+\paragraph{A correction.} Against the true-parameter Kalman filter alone, every model scored 1.29--1.41 on jumpy, heavy-tailed streams (Fig.~\ref{fig:heatmap}A). Kalman is not optimal when $w$ jumps or the noise has fat tails, so this was a weak opponent rather than a strong model. Adding the IMM jump-aware and Huber-robust filters removed the whole advantage. The headline is therefore reported against the best classical method per cell.
+
+\begin{figure}[!htb]
+\centering
+\includegraphics[width=\linewidth]{synth_heatmap.pdf}
+\caption{Model $\R$ as a fraction of (A) the true-parameter Kalman filter and (B) the best classical method in each cell. Mean of two seeds. Against plain Kalman, jumpy and heavy-tailed cells look like wins (A); against fair opponents they are ties (B).}
+\label{fig:heatmap}
+\end{figure}
+
+\begin{table}[!htb]
+\centering\small
+\begin{tabular}{l rrr rrrrr}
+\toprule
+ & \multicolumn{3}{c}{$\R$ (\%)} & \multicolumn{5}{c}{fraction of best classical} \\
+\cmidrule(lr){2-4}\cmidrule(lr){5-9}
+cell & Kalman & best & oracle & GLA-data & GLA-fixed & GLA-none & Transf. & GRU \\
+\midrule
+smooth-gauss, SNR 1    & 44.97 & 44.97 & 49.78 & 0.98 & 0.98 & 0.98 & 0.98 & 0.96 \\
+smooth-gauss, SNR 0.1  &  6.43 &  6.43 &  9.17 & 0.92 & 0.90 & 0.91 & 0.91 & 0.86 \\
+smooth-gauss, SNR 0.03 &  1.50 &  1.50 &  2.94 & 0.79 & 0.76 & 0.80 & 0.79 & 0.71 \\
+smooth-gauss, SNR 0.01 &  0.30 &  0.30 &  1.04 & 0.05 & $-0.02$ & 0.06 & 0.05 & $-0.16$ \\
+\addlinespace
+jumps-t, SNR 1         & 36.02 & 40.16 & 49.52 & 0.99 & 0.98 & 0.94 & 0.99 & 0.94 \\
+jumps-t, SNR 0.1       &  3.96 &  5.11 &  9.28 & 1.00 & 1.00 & 0.98 & 1.00 & 0.97 \\
+jumps-t, SNR 0.03      &  0.74 &  1.04 &  3.10 & 0.99 & 0.98 & 0.97 & 1.00 & 0.93 \\
+jumps-t, SNR 0.01      &  0.10 &  0.18 &  1.03 & 0.26 & 0.17 & 0.12 & 0.20 & 0.03 \\
+\bottomrule
+\end{tabular}
+\caption{Two of the four drift families (all 16 cells are in Fig.~\ref{fig:heatmap} and \texttt{results/runs.csv}). In jumps-$t$ the best classical method is the robust Kalman filter, which beats plain Kalman by 11--92\%.}
+\label{tab:synth}
+\end{table}
+
+\paragraph{Noise is the limit.} Skill degrades smoothly to SNR~0.03 (0.69--1.00 of the best filter) and collapses at SNR~0.01, where several models do worse than predicting zero (e.g.\ $-1.2$ to $-1.6$ in jumps-gauss). There the best filter's $\R$ is only 0.1--0.35\%, and models do not shrink their predictions enough. Fig.~\ref{fig:curves} (left) shows the fall-off per family.
+
+\paragraph{Recovery after a jump.} On a recovery set with a forced regime jump at step 256 (SNR~0.1), excess error after the jump decays about as fast for the models as for the jump-aware filter (Fig.~\ref{fig:curves}, right).
+
+\begin{figure}[!htb]
+\centering
+\begin{subfigure}{0.56\linewidth}\includegraphics[width=\linewidth]{snr_curve.pdf}\end{subfigure}\hfill
+\begin{subfigure}{0.42\linewidth}\includegraphics[width=\linewidth]{recovery.pdf}\end{subfigure}
+\caption{Left: fraction of the best filter vs SNR, per drift family. Right: excess error over the oracle after a forced jump at step 256 (SNR~0.1); lower is better.}
+\label{fig:curves}
+\end{figure}
+
+% ---------------------------------------------------------------------------------------------------
+\section{Bridge test: a planted signal on real features}
+
+Before using real targets we replace the Gaussian inputs with the four most important real Jane Street features (heavy tails, correlations, gaps) and plant a known drifting signal on them, so the optimum is still computable. The synthetic checkpoints are applied zero-shot to 1{,}319 test windows. Most skill survives: as a fraction of Kalman, GLA-data moves from 0.98 to 0.93 (smooth-gauss, SNR~1), 0.92 to 0.81 (smooth-gauss, SNR~0.1) and 1.29 to 1.11 (jumps-$t$, SNR~0.1). The robust Kalman filter (1.26 in that last cell) still leads. A weak result on real targets would therefore point to a lack of signal or a different structure, not to a model that cannot read real inputs.
+
+% ---------------------------------------------------------------------------------------------------
+\section{Jane Street market data}
+
+\paragraph{Data.} We use the \emph{Jane Street Real-Time Market Data Forecasting} competition~\cite{janestreet2024}, target \texttt{responder\_6}. We keep \texttt{date\_id}~$\ge677$ and every 8th \texttt{time\_id} (121 rows per day), and select 16 features with LightGBM~\cite{ke2017lightgbm} gain on the training period only. Each row receives the previous available day's label for the same symbol and \texttt{time\_id} (dropped if the gap exceeds 5 days), mirroring the competition's one-day label lag. Splits by date with gaps: train 677--1398 (3.05M rows), validation 1401--1548, test 1551--1698. All choices, including early stopping, use validation; the test set is scored once. The metric is the competition's weighted $\R$, with 95\% intervals from resampling whole days.
+
+\paragraph{Results.} Table~\ref{tab:real} and Fig.~\ref{fig:real}. A static LightGBM model is best (0.485\%). The best in-context model is the GLA \emph{without} a gate (0.34\%, both seeds), ahead of ridge (0.11\%) and online RLS and Kalman filters (0.04--0.06\%). The data-gated GLA, the best synthetic model, fails ($-0.18\%$). Three further observations:
+\begin{itemize}[leftmargin=1.4em]
+\item \emph{The relation barely drifts.} The tuned random-walk Kalman picks the smallest process noise in its grid ($q=10^{-8}$) and online filters barely beat zero, so adaptivity has little to gain over this horizon.
+\item \emph{Everything fades out of sample.} Every method scores lower on test than on validation (LightGBM 1.28\%\,$\to$\,0.49\%), consistent with a shift between the two periods.
+\item \emph{Validation rankings do not hold.} The GRU and transformer score best on validation (0.59--0.88\%) but trail the ungated GLA on test, and seeds disagree by up to 3$\times$, so rankings below LightGBM are uncertain.
+\end{itemize}
+
+\begin{table}[t]
+\centering\small
+\begin{tabular}{l l r r r}
+\toprule
+method & kind & val wR$^2$ (\%) & test wR$^2$ (\%) & test 95\% CI / per seed \\
+\midrule
+LightGBM            & static     & 1.28 & \textbf{0.485} & [0.32, 0.64] \\
+GLA, no gate        & in-context & 0.75 & 0.336 & 0.34 / 0.33 \\
+Transformer         & in-context & 0.73 & 0.158 & 0.08 / 0.24 \\
+Ridge               & static     & 0.49 & 0.106 & [0.02, 0.20] \\
+GRU                 & in-context & 0.85 & 0.093 & 0.05 / 0.13 \\
+Random-walk Kalman  & online     & 0.39 & 0.055 & [$-0.04$, 0.15] \\
+RLS                 & online     & 0.41 & 0.035 & [$-0.07$, 0.14] \\
+GLA, data gate      & in-context & 0.28 & $-0.177$ & $-0.35$ / $-0.01$ \\
+\bottomrule
+\end{tabular}
+\caption{Jane Street \texttt{responder\_6}, held-out days 1551--1698. In-context rows: mean of two seeds.}
+\label{tab:real}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.82\linewidth]{real_test.pdf}
+\caption{Test weighted $\R$ with 95\% day-block bootstrap intervals; hollow circles mark validation scores.}
+\label{fig:real}
+\end{figure}
+
+% ---------------------------------------------------------------------------------------------------
+\section{Mechanism: what the models do inside}
+
+For a gated model the per-step gate $a_t$ defines an effective memory $1/(1-a_t)$, the number of past steps it averages over. For the transformer we measure the share of attention on the last 32 tokens. Linear (ridge) probes, fitted on half the sequences and scored on the rest, test whether the true coefficients $w_{t-L}$ can be read from each layer.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=\linewidth]{mechanism_jump.pdf}\\[2pt]
+\includegraphics[width=\linewidth]{mechanism_memory_probes.pdf}
+\caption{Top: GLA-data memory and transformer recent-attention share around a forced jump (dashed). Bottom left: GLA-data memory per layer vs SNR; dotted lines are the real-trained model on real data. Bottom right: probe $\R$ for the true $w$ by layer.}
+\label{fig:mech}
+\end{figure}
+
+\begin{itemize}[leftmargin=1.4em]
+\item \textbf{No change detector.} Neither model reacts to a jump: median gate memory goes from 163 to 166 steps (layer~2) and recent-attention share stays at 0.61 (Fig.~\ref{fig:mech}, top). The models adapt by continual re-estimation, not by detecting the break.
+\item \textbf{Noise sets the window.} As SNR falls from 1 to 0.01, deeper layers lengthen their memory (layer~3: 51 $\to$ 90 $\to$ 105 $\to$ 110 steps; layer~4: 56 $\to$ 98), as an optimal filter averages over longer windows when the signal is weaker. Layer~1 stays near 52 steps.
+\item \textbf{$w$ is partly readable.} Probe $\R$ is 0.74 for the GRU, about 0.45 for the gated GLAs, 0.2 for ungated GLA and 0.09--0.16 for the transformer, which predicts as well without storing $w$ in a linearly readable form.
+\item \textbf{Why real data fails.} The gated GLA trained on real data keeps only 19--24 rows of memory, under a fifth of a 121-row trading day, although the real relation is close to static. It forgets too fast; the ungated GLA, which forgets nothing, does best.
+\end{itemize}
+
+% ---------------------------------------------------------------------------------------------------
+\section{Related work}
+Transformers learn linear functions in context~\cite{garg2022}, implementing algorithms close to ridge regression and gradient descent~\cite{akyurek2023,vonoswald2023}, and can represent Kalman filtering~\cite{goel2024}. Gated linear attention~\cite{yang2024gla} adds data-dependent forgetting to linear attention, which is the mechanism we probe. We add the non-stationary, low-SNR, delayed-label regime typical of markets, fair classical opponents for each kind of drift, and a test on real market data.
+
+\section{Limitations and next steps}
+Two seeds per model; synthetic results are tight across seeds but real results are not. Models are small ($\le$0.8M parameters) and briefly trained. The synthetic world is linear with 4 features and a one-step delay, while the real data has 16 features and a one-day delay. We use one target and one 148-day test window. Next steps: pre-train on 16-feature synthetic streams and fine-tune on real data; impose a minimum gate memory on real data to test whether fast forgetting is the cause of failure; and use more sequences in the SNR~0.01 cells, where intervals are widest.
+
+\section{Conclusion}
+Frozen sequence models trained only to predict learn to behave like a well-tuned filter: they match the best classical method for each kind of drift without being told which kind they face, and they lengthen their memory as noise grows. They do not beat that filter, they fail at the lowest SNR, and on real market data, where the relation barely moves, their learned forgetting hurts and a static tree model wins.
+
+\paragraph{Reproducibility.} Code, configs, 61 unit tests (run in CI on every push), figures and \texttt{results/runs.csv}, with all 588 runs and the git commit of each, are at \href{https://github.com/abhinavraj-git/regime-icl}{github.com/abhinavraj-git/regime-icl}.
+
+\begin{thebibliography}{99}\small
+\bibitem{akyurek2023} E.~Aky\"urek, D.~Schuurmans, J.~Andreas, T.~Ma, D.~Zhou. What learning algorithm is in-context learning? Investigations with linear models. \emph{ICLR}, 2023.
+\bibitem{blom1988imm} H.~A.~P.~Blom, Y.~Bar-Shalom. The interacting multiple model algorithm for systems with Markovian switching coefficients. \emph{IEEE Trans.\ Automatic Control}, 33(8), 1988.
+\bibitem{garg2022} S.~Garg, D.~Tsipras, P.~Liang, G.~Valiant. What can transformers learn in-context? A case study of simple function classes. \emph{NeurIPS}, 2022.
+\bibitem{goel2024} G.~Goel, P.~Bartlett. Can a transformer represent a Kalman filter? \emph{L4DC}, 2024.
+\bibitem{huber1964} P.~J.~Huber. Robust estimation of a location parameter. \emph{Annals of Mathematical Statistics}, 35(1), 1964.
+\bibitem{janestreet2024} Jane Street. Jane Street Real-Time Market Data Forecasting. Kaggle competition, 2024.
+\bibitem{kalman1960} R.~E.~Kalman. A new approach to linear filtering and prediction problems. \emph{Journal of Basic Engineering}, 82(1), 1960.
+\bibitem{ke2017lightgbm} G.~Ke et al. LightGBM: A highly efficient gradient boosting decision tree. \emph{NeurIPS}, 2017.
+\bibitem{press2022alibi} O.~Press, N.~A.~Smith, M.~Lewis. Train short, test long: Attention with linear biases enables input length extrapolation. \emph{ICLR}, 2022.
+\bibitem{vonoswald2023} J.~von Oswald et al. Transformers learn in-context by gradient descent. \emph{ICML}, 2023.
+\bibitem{yang2024gla} S.~Yang, B.~Wang, Y.~Shen, R.~Panda, Y.~Kim. Gated linear attention transformers with hardware-efficient training. \emph{ICML}, 2024.
+\end{thebibliography}
+
+\end{document}
